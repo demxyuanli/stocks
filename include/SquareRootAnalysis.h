@@ -46,6 +46,32 @@ struct SquareRootAnalysisResult {
     static SquareRootAnalysisResult fromJson(const QJsonObject& obj);
 };
 
+/**
+ * @brief Square Root Analysis Algorithm
+ * 
+ * This class implements a square root level analysis for stock price prediction.
+ * The algorithm:
+ * 1. Generates square root price levels (sqrt-based support/resistance levels)
+ * 2. Identifies support and resistance levels based on price touches
+ * 3. Calculates trend direction and strength
+ * 4. Generates price predictions considering trend, support/resistance, and volatility
+ * 
+ * Key Formulas:
+ * - Square root level: level = sqrt(price_base) + step * n, price = level²
+ * - Trend: average daily return rate over recent N days
+ * - Support/Resistance strength: based on touch count and volume
+ * - Prediction: P(t) = P(0) * (1 + trend * t) adjusted by support/resistance attraction
+ * 
+ * Parameters:
+ * - basePrice_: Base price for square root level calculation (default: latest close price)
+ * - squareRootStep_: Step size for square root levels (default: 1.0)
+ * - confidenceThreshold_: Minimum strength for support/resistance levels (default: 0.5)
+ * 
+ * Limitations:
+ * - Simplified trend model (linear extrapolation)
+ * - Support/resistance attraction model is heuristic
+ * - Volatility adjustment uses simplified sqrt(t) scaling
+ */
 class SquareRootAnalysis : public QObject {
     Q_OBJECT
 
@@ -53,17 +79,48 @@ public:
     explicit SquareRootAnalysis(QObject *parent = nullptr);
     ~SquareRootAnalysis();
 
-    // 执行平方根分析
+    /**
+     * @brief Execute square root analysis
+     * @param stockData Stock data containing K-line history
+     * @param predictionDays Number of days to predict (1-365, default: 30)
+     * @return Analysis result with predictions and support/resistance levels
+     */
     SquareRootAnalysisResult analyze(const StockData& stockData, int predictionDays = 30);
     
-    // 设置分析参数
+    /**
+     * @brief Set base price for square root level calculation
+     * @param price Base price (must be > 0)
+     */
     void setBasePrice(double price);
+    
+    /**
+     * @brief Set square root step size
+     * @param step Step size (must be >= 0.1)
+     */
     void setSquareRootStep(double step);
+    
+    /**
+     * @brief Set confidence threshold for support/resistance levels
+     * @param threshold Confidence threshold (0.0-1.0)
+     */
     void setConfidenceThreshold(double threshold);
     
-    // 获取参数
+    /**
+     * @brief Get base price
+     * @return Base price value
+     */
     double getBasePrice() const;
+    
+    /**
+     * @brief Get square root step size
+     * @return Step size value
+     */
     double getSquareRootStep() const;
+    
+    /**
+     * @brief Get confidence threshold
+     * @return Confidence threshold value
+     */
     double getConfidenceThreshold() const;
 
 signals:
@@ -93,4 +150,5 @@ private:
                                               int days) const;
     QString generateSummary(const SquareRootAnalysisResult& result) const;
 };
+
 

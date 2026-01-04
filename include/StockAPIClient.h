@@ -52,6 +52,9 @@ public:
                      const QDate& endDate = QDate(),
                      int period = 0);  // 0: daily, 1: weekly, 2: monthly
     
+    // 获取分时数据（当天）
+    void getMinuteData(const QString& stockCode);
+    
     // 获取股票基本信息
     void getStockInfo(const QString& stockCode);
     
@@ -75,6 +78,9 @@ signals:
     // K线数据获取完成
     void klineDataReceived(const QString& stockCode, const QVector<StockKLine>& klineData);
     
+    // 分时数据获取完成
+    void minuteDataReceived(const QString& stockCode, const QVector<StockKLine>& minuteData);
+    
     // 股票信息获取完成
     void stockInfoReceived(const QString& stockCode, const StockInfo& info);
     
@@ -88,6 +94,7 @@ private slots:
     void onSearchFinished();
     void onRealtimeQuoteFinished();
     void onKLineDataFinished();
+    void onMinuteDataFinished();
     void onStockInfoFinished();
     void onBatchQuotesFinished();
     void onNetworkError(QNetworkReply::NetworkError error);
@@ -96,8 +103,11 @@ private:
     // 网络管理器
     QNetworkAccessManager* networkManager_;
     
-    // 当前请求
+    // 当前请求（保留用于向后兼容，但不再用于并发管理）
     QNetworkReply* currentReply_;
+    
+    // 请求和定时器映射（支持并发请求）
+    QMap<QNetworkReply*, QTimer*> replyTimers_;
     
     // 配置
     int timeout_;
@@ -119,4 +129,5 @@ private:
     QNetworkRequest createRequest(const QUrl& url) const;
     void handleNetworkError(QNetworkReply* reply, const QString& context);
 };
+
 

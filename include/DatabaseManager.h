@@ -52,6 +52,7 @@ public:
     QVector<StockInfo> getAllStocks(bool activeOnly = true);
     StockInfo getStockByCode(const QString& code);
     bool stockExists(const QString& code);
+    QVector<StockInfo> searchStocks(const QString& keyword, int limit = 50);
 
     // K线数据管理
     DatabaseResult saveKLineData(int stockId, const QVector<StockKLine>& klineData);

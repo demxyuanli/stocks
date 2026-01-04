@@ -6,6 +6,7 @@
 #include <QSqlRecord>
 #include <QSqlField>
 #include <QCoreApplication>
+#include <exception>
 
 // 单例实例
 DatabaseManager* DatabaseManager::instance_ = nullptr;
@@ -52,60 +53,41 @@ QString DatabaseManager::getDefaultDatabasePath() const {
 }
 
 bool DatabaseManager::connect(const QString& dbPath) {
-    qDebug() << "=== Database Connection Start ===";
-    
     if (status_ == DatabaseStatus::Connected) {
-        qDebug() << "Database already connected";
         return true;
     }
 
     // 检查SQLite驱动是否可用
-    qDebug() << "Checking SQLite driver availability...";
     if (!QSqlDatabase::isDriverAvailable("QSQLITE")) {
         status_ = DatabaseStatus::Error;
         lastError_ = "SQLite driver (QSQLITE) is not available. Please ensure Qt SQL plugins are installed.";
         qWarning() << "ERROR:" << lastError_;
-        qDebug() << "Available drivers:" << QSqlDatabase::drivers();
         return false;
     }
-    qDebug() << "SQLite driver is available";
 
     dbPath_ = dbPath.isEmpty() ? getDefaultDatabasePath() : dbPath;
-    qDebug() << "Database path:" << dbPath_;
 
     // 确保目录存在
     QFileInfo dbFile(dbPath_);
     QDir dbDir = dbFile.absoluteDir();
-    qDebug() << "Database directory:" << dbDir.absolutePath();
     
     if (!dbDir.exists()) {
-        qDebug() << "Creating database directory...";
         if (!dbDir.mkpath(".")) {
             status_ = DatabaseStatus::Error;
             lastError_ = QString("Failed to create database directory: %1").arg(dbDir.absolutePath());
             qWarning() << "ERROR:" << lastError_;
             return false;
         }
-        qDebug() << "Database directory created successfully";
-    } else {
-        qDebug() << "Database directory already exists";
     }
-
-    // 检查数据库文件是否存在
-    bool dbExists = QFile::exists(dbPath_);
-    qDebug() << "Database file exists:" << (dbExists ? "YES" : "NO");
 
     // 检查是否已有连接，如果有则先移除
     if (QSqlDatabase::contains("stock_analysis")) {
-        qDebug() << "Removing existing database connection...";
         QSqlDatabase::removeDatabase("stock_analysis");
     }
 
-    qDebug() << "Creating database connection...";
     db_ = QSqlDatabase::addDatabase("QSQLITE", "stock_analysis");
     db_.setDatabaseName(dbPath_);
 
-    qDebug() << "Opening database...";
     if (!db_.open()) {
         status_ = DatabaseStatus::Error;
         lastError_ = QString("Failed to open database at %1: %2").arg(dbPath_, db_.lastError().text());
@@ -115,17 +97,14 @@ bool DatabaseManager::connect(const QString& dbPath) {
 
     status_ = DatabaseStatus::Connected;
     lastError_.clear();
-    qDebug() << "Database opened successfully";
 
     // 初始化数据库
-    qDebug() << "Initializing database schema...";
     if (!initializeDatabase()) {
         qWarning() << "ERROR: Database initialization failed:" << lastError_;
         disconnect();
         return false;
     }
 
-    qDebug() << "=== Database Connection Complete ===";
     return true;
 }
 
@@ -160,31 +139,41 @@ CREATE TABLE IF NOT EXISTS stocks (
     is_active BOOLEAN DEFAULT 1,
     added_time DATETIME DEFAULT CURRENT_TIMESTAMP,
     last_update DATETIME DEFAULT CURRENT_TIMESTAMP,
-    CHECK (length(code) >= 6),
-    CHECK (market IN ('SH', 'SZ')),
+    CHECK (length(code) >= 5),
+    CHECK (market IN ('SH', 'SZ', 'HK')),
     CHECK (type IN ('stock', 'index', 'fund'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_stocks_code ON stocks(code);
 CREATE INDEX IF NOT EXISTS idx_stocks_market ON stocks(market);
+CREATE INDEX IF NOT EXISTS idx_stocks_active ON stocks(is_active);
 
-CREATE TABLE IF NOT EXISTS kline_data (
+CREATE TABLE IF NOT EXISTS stock_kline_daily (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     stock_id INTEGER NOT NULL,
-    date_time DATETIME NOT NULL,
-    open REAL NOT NULL,
-    high REAL NOT NULL,
-    low REAL NOT NULL,
-    close REAL NOT NULL,
-    volume REAL NOT NULL,
+    trade_date DATE NOT NULL,
+    open_price REAL NOT NULL,
+    high_price REAL NOT NULL,
+    low_price REAL NOT NULL,
+    close_price REAL NOT NULL,
+    volume INTEGER NOT NULL,
     amount REAL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    turnover_rate REAL,
+    created_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_time DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (stock_id) REFERENCES stocks(id) ON DELETE CASCADE,
-    UNIQUE(stock_id, date_time)
+    CHECK (open_price >= 0),
+    CHECK (high_price >= 0),
+    CHECK (low_price >= 0),
+    CHECK (close_price >= 0),
+    CHECK (volume >= 0),
+    CHECK (amount >= 0),
+    UNIQUE(stock_id, trade_date)
 );
 
-CREATE INDEX IF NOT EXISTS idx_kline_stock_date ON kline_data(stock_id, date_time);
-CREATE INDEX IF NOT EXISTS idx_kline_date ON kline_data(date_time);
+CREATE INDEX IF NOT EXISTS idx_kline_stock_date ON stock_kline_daily(stock_id, trade_date);
+CREATE INDEX IF NOT EXISTS idx_kline_date ON stock_kline_daily(trade_date);
+CREATE INDEX IF NOT EXISTS idx_kline_stock ON stock_kline_daily(stock_id);
 
 CREATE TABLE IF NOT EXISTS analysis_results (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -193,20 +182,22 @@ CREATE TABLE IF NOT EXISTS analysis_results (
     analysis_date DATE NOT NULL,
     analysis_time DATETIME NOT NULL,
     parameters TEXT,
-    results TEXT,
+    results TEXT NOT NULL,
     description TEXT,
     confidence REAL DEFAULT 0.0,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (stock_id) REFERENCES stocks(id) ON DELETE CASCADE
+    created_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (stock_id) REFERENCES stocks(id) ON DELETE CASCADE,
+    CHECK (confidence >= 0.0 AND confidence <= 1.0),
+    CHECK (length(algorithm) > 0)
 );
 
-CREATE INDEX IF NOT EXISTS idx_analysis_stock ON analysis_results(stock_id);
+CREATE INDEX IF NOT EXISTS idx_analysis_stock_algo ON analysis_results(stock_id, algorithm);
 CREATE INDEX IF NOT EXISTS idx_analysis_date ON analysis_results(analysis_date);
-CREATE INDEX IF NOT EXISTS idx_analysis_algorithm ON analysis_results(algorithm);
+CREATE INDEX IF NOT EXISTS idx_analysis_stock ON analysis_results(stock_id);
 
 CREATE TABLE IF NOT EXISTS sync_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    stock_id INTEGER NOT NULL,
+    stock_id INTEGER,
     sync_type TEXT NOT NULL,
     start_date DATE,
     end_date DATE,
@@ -214,24 +205,26 @@ CREATE TABLE IF NOT EXISTS sync_history (
     status TEXT DEFAULT 'success',
     error_message TEXT,
     sync_time DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (stock_id) REFERENCES stocks(id) ON DELETE CASCADE
+    duration_ms INTEGER,
+    FOREIGN KEY (stock_id) REFERENCES stocks(id) ON DELETE SET NULL,
+    CHECK (sync_type IN ('daily_kline', 'analysis', 'full_sync')),
+    CHECK (status IN ('success', 'failed', 'partial')),
+    CHECK (duration_ms >= 0)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sync_stock ON sync_history(stock_id);
 CREATE INDEX IF NOT EXISTS idx_sync_time ON sync_history(sync_time);
 
-CREATE TABLE IF NOT EXISTS config (
+CREATE TABLE IF NOT EXISTS app_config (
     key TEXT PRIMARY KEY,
     value TEXT,
     description TEXT,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    updated_time DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 )";
 }
 
 bool DatabaseManager::initializeDatabase() {
-    qDebug() << "--- Database Initialization Start ---";
-    
     if (status_ != DatabaseStatus::Connected) {
         qWarning() << "ERROR: Database not connected, cannot initialize";
         return false;
@@ -239,27 +232,22 @@ bool DatabaseManager::initializeDatabase() {
 
     // 检查是否已经初始化
     // 先检查config表是否存在，如果不存在则说明未初始化
-    qDebug() << "Checking if database is already initialized...";
     QSqlQuery checkTableQuery(db_);
     checkTableQuery.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='app_config'");
     bool configTableExists = false;
     if (checkTableQuery.exec() && checkTableQuery.next()) {
         configTableExists = true;
-        qDebug() << "app_config table exists, checking initialization flag...";
         QVariant initialized = getConfig("schema_initialized");
         if (initialized.toString() == "true") {
-            qDebug() << "Database already initialized, skipping schema creation";
+            // Database is initialized, check if upgrade is needed
+            upgradeDatabase();
             return true;
         }
-    } else {
-        qDebug() << "app_config table does not exist, database needs initialization";
     }
-    qDebug() << "Database not initialized, proceeding with schema creation";
 
     QString schema;
     
     // 尝试从文件加载schema
-    qDebug() << "Searching for schema.sql file...";
     QStringList possiblePaths = {
         QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../database/schema.sql"),
         QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../../database/schema.sql"),
@@ -271,18 +259,13 @@ bool DatabaseManager::initializeDatabase() {
     
     bool schemaLoaded = false;
     for (const QString& schemaPath : possiblePaths) {
-        qDebug() << "  Checking:" << schemaPath;
         if (QFile::exists(schemaPath)) {
             QFile schemaFile(schemaPath);
             if (schemaFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
                 schema = QString::fromUtf8(schemaFile.readAll());
                 schemaFile.close();
                 schemaLoaded = true;
-                qDebug() << "  ✓ Schema file loaded from:" << schemaPath;
-                qDebug() << "  Schema size:" << schema.length() << "characters";
                 break;
-            } else {
-                qDebug() << "  ✗ Cannot open file:" << schemaFile.errorString();
             }
         }
     }
@@ -291,15 +274,10 @@ bool DatabaseManager::initializeDatabase() {
     if (!schemaLoaded) {
         qWarning() << "Schema file not found in any of the checked paths, using embedded SQL";
         schema = getEmbeddedSchema();
-        qDebug() << "Embedded schema size:" << schema.length() << "characters";
     }
 
     // 分割SQL语句并执行
-    qDebug() << "Parsing SQL statements...";
-
-    // 改进的SQL语句解析：正确处理多行语句和注释
     QStringList statements = parseSqlStatements(schema);
-    qDebug() << "Found" << statements.size() << "potential SQL statements";
 
     // 过滤有效语句并按类型分类
     QStringList pragmaStatements;
@@ -310,54 +288,33 @@ bool DatabaseManager::initializeDatabase() {
     QStringList insertStatements;
     QStringList otherStatements;
 
-    qDebug() << "Classifying statements...";
     for (int i = 0; i < statements.size(); ++i) {
         const QString& stmt = statements[i];
-        // 清理语句：移除首尾空白，但保留内部结构
         QString cleaned = stmt.trimmed();
 
         if (cleaned.isEmpty()) {
             continue;
         }
 
-        // 获取语句类型（前几个单词）
         QString upper = cleaned.toUpper();
-        QString firstWords = upper.left(50);  // 获取前50个字符用于判断
-
-        qDebug() << QString("Statement %1: %2...").arg(i+1).arg(firstWords.left(60));
+        QString firstWords = upper.left(50);
 
         if (firstWords.startsWith("PRAGMA")) {
             pragmaStatements.append(cleaned);
-            qDebug() << "  -> Classified as PRAGMA";
         } else if (firstWords.contains("CREATE TABLE")) {
             createTableStatements.append(cleaned);
-            qDebug() << "  -> Classified as CREATE TABLE";
         } else if (firstWords.contains("CREATE INDEX") || firstWords.contains("CREATE UNIQUE INDEX")) {
             createIndexStatements.append(cleaned);
-            qDebug() << "  -> Classified as CREATE INDEX";
         } else if (firstWords.contains("CREATE VIEW")) {
             createViewStatements.append(cleaned);
-            qDebug() << "  -> Classified as CREATE VIEW";
         } else if (firstWords.contains("CREATE TRIGGER")) {
             createTriggerStatements.append(cleaned);
-            qDebug() << "  -> Classified as CREATE TRIGGER";
         } else if (firstWords.startsWith("INSERT")) {
             insertStatements.append(cleaned);
-            qDebug() << "  -> Classified as INSERT";
         } else {
             otherStatements.append(cleaned);
-            qDebug() << "  -> Classified as OTHER";
         }
     }
-    
-    qDebug() << "Categorized statements:";
-    qDebug() << "  PRAGMA:" << pragmaStatements.size();
-    qDebug() << "  CREATE TABLE:" << createTableStatements.size();
-    qDebug() << "  CREATE INDEX:" << createIndexStatements.size();
-    qDebug() << "  CREATE VIEW:" << createViewStatements.size();
-    qDebug() << "  CREATE TRIGGER:" << createTriggerStatements.size();
-    qDebug() << "  INSERT:" << insertStatements.size();
-    qDebug() << "  Other:" << otherStatements.size();
     
     // 按正确顺序执行：PRAGMA -> CREATE TABLE -> CREATE INDEX -> CREATE VIEW -> CREATE TRIGGER -> INSERT -> Other
     QStringList orderedStatements;
@@ -369,60 +326,129 @@ bool DatabaseManager::initializeDatabase() {
     orderedStatements << insertStatements;
     orderedStatements << otherStatements;
     
-    qDebug() << "Total statements to execute:" << orderedStatements.size();
-    
     QSqlQuery query(db_);
 
-    qDebug() << "Starting database transaction...";
     db_.transaction();
     bool success = true;
-    int executedCount = 0;
 
     for (int i = 0; i < orderedStatements.size(); ++i) {
         const QString& statement = orderedStatements[i];
-        QString preview = statement.left(80);
-        qDebug() << QString("Executing statement %1/%2: %3...").arg(i + 1).arg(orderedStatements.size()).arg(preview);
-
-        // 执行语句（QSqlQuery不需要分号）
         QString execStatement = statement.trimmed();
-        
-        // 调试：输出完整语句的前200个字符
-        if (i < 3) {  // 只输出前3条语句的详细信息
-            qDebug() << "Full statement preview:" << execStatement.left(200);
-        }
 
         if (!query.exec(execStatement)) {
             QString errorMsg = query.lastError().text();
             lastError_ = QString("Failed to execute schema statement %1: %2\nError: %3")
                         .arg(i + 1)
-                        .arg(preview)
+                        .arg(statement.left(80))
                         .arg(errorMsg);
             qWarning() << "ERROR:" << lastError_;
-            qWarning() << "Full statement:" << execStatement.left(200);
             success = false;
             break;
         }
-        executedCount++;
     }
 
     if (success) {
-        qDebug() << "All statements executed successfully (" << executedCount << "statements)";
-        qDebug() << "Committing transaction...";
         db_.commit();
-        qDebug() << "Setting schema_initialized flag...";
         setConfig("schema_initialized", "true");
-        qDebug() << "✓ Database schema initialized successfully";
     } else {
-        qWarning() << "Rolling back transaction due to errors...";
         db_.rollback();
     }
 
-    qDebug() << "--- Database Initialization Complete ---";
     return success;
 }
 
 bool DatabaseManager::upgradeDatabase() {
-    // TODO: 实现数据库升级逻辑
+    if (status_ != DatabaseStatus::Connected) {
+        return false;
+    }
+    
+    QSqlQuery query(db_);
+    
+    // Check if we need to migrate stocks table constraints
+    // SQLite doesn't support ALTER TABLE to modify CHECK constraints,
+    // so we need to recreate the table if it has the old constraint
+    
+    // Check if table exists and has old constraint (code length >= 6)
+    // We'll check by trying to insert a 5-character code (this is a workaround)
+    // Actually, better approach: check database schema version
+    
+    QVariant versionVar = getConfig("database_version", "1.0");
+    QString version = versionVar.toString();
+    if (version == "1.0") {
+        // Check if we need to upgrade to 1.1 (support 5-digit codes and HK market)
+        qDebug() << "Checking if database migration is needed...";
+        
+        // Try to detect old constraint by checking table info
+        // Since SQLite doesn't expose CHECK constraints easily, we'll use a different approach:
+        // Try to insert a test record with 5-digit code, if it fails, we need migration
+        
+        db_.transaction();
+        
+        // Create new table with updated constraints
+        QString createNewTable = R"(
+            CREATE TABLE IF NOT EXISTS stocks_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                market TEXT NOT NULL,
+                type TEXT DEFAULT 'stock',
+                sector TEXT,
+                is_active BOOLEAN DEFAULT 1,
+                added_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_update DATETIME DEFAULT CURRENT_TIMESTAMP,
+                CHECK (length(code) >= 5),
+                CHECK (market IN ('SH', 'SZ', 'HK')),
+                CHECK (type IN ('stock', 'index', 'fund'))
+            )
+        )";
+        
+        if (!query.exec(createNewTable)) {
+            db_.rollback();
+            qWarning() << "Failed to create new stocks table:" << query.lastError().text();
+            return false;
+        }
+        
+        // Copy data from old table to new table
+        QString copyData = "INSERT INTO stocks_new SELECT * FROM stocks";
+        if (!query.exec(copyData)) {
+            // If copy fails, it might be because new table already has data or structure differs
+            // Try to drop and recreate
+            query.exec("DROP TABLE IF EXISTS stocks_new");
+            query.exec(createNewTable);
+            if (!query.exec(copyData)) {
+                db_.rollback();
+                qWarning() << "Failed to copy data to new stocks table:" << query.lastError().text();
+                return false;
+            }
+        }
+        
+        // Drop old table
+        if (!query.exec("DROP TABLE stocks")) {
+            db_.rollback();
+            qWarning() << "Failed to drop old stocks table:" << query.lastError().text();
+            return false;
+        }
+        
+        // Rename new table
+        if (!query.exec("ALTER TABLE stocks_new RENAME TO stocks")) {
+            db_.rollback();
+            qWarning() << "Failed to rename new stocks table:" << query.lastError().text();
+            return false;
+        }
+        
+        // Recreate indexes
+        query.exec("CREATE INDEX IF NOT EXISTS idx_stocks_code ON stocks(code)");
+        query.exec("CREATE INDEX IF NOT EXISTS idx_stocks_market ON stocks(market)");
+        query.exec("CREATE INDEX IF NOT EXISTS idx_stocks_active ON stocks(is_active)");
+        
+        // Update version
+        setConfig("database_version", "1.1");
+        
+        db_.commit();
+        qDebug() << "Database migrated to version 1.1 (supports 5-digit codes and HK market)";
+        return true;
+    }
+    
     return true;
 }
 
@@ -443,7 +469,7 @@ DatabaseResult DatabaseManager::addStock(const StockInfo& stock) {
 
     QVariantList params;
     params << stock.code << stock.name << stock.market
-           << stock.type << (stock.sector.isEmpty() ? QVariant(QVariant::String) : stock.sector) << stock.isActive;
+           << stock.type << (stock.sector.isEmpty() ? QVariant() : stock.sector) << stock.isActive;
 
     DatabaseResult result = executeUpdateQuery(query, params, "addStock");
     if (result.success) {
@@ -457,28 +483,129 @@ DatabaseResult DatabaseManager::updateStock(const StockInfo& stock) {
         return DatabaseResult(false, "Database not connected");
     }
 
+    if (stock.code.isEmpty()) {
+        return DatabaseResult(false, "Stock code is empty");
+    }
+
+    // Build query dynamically to handle NULL values properly
     QString query = "UPDATE stocks SET "
-                   "name = :name, market = :market, type = :type, "
-                   "sector = :sector, is_active = :is_active "
-                   "WHERE code = :code";
+                   "name = ?, market = ?, type = ?, "
+                   "is_active = ?";
+    
+    bool hasSector = !stock.sector.isEmpty();
+    if (hasSector) {
+        query += ", sector = ?";
+    } else {
+        query += ", sector = NULL";
+    }
+    
+    query += " WHERE code = ?";
 
-    QVariantList params;
-    params << stock.name << stock.market << stock.type
-           << stock.sector << stock.isActive << stock.code;
+    QSqlQuery sqlQuery(db_);
+    sqlQuery.prepare(query);
+    
+    // Bind values in order
+    sqlQuery.addBindValue(stock.name.isEmpty() ? "" : stock.name);
+    sqlQuery.addBindValue(stock.market.isEmpty() ? "" : stock.market);
+    sqlQuery.addBindValue(stock.type.isEmpty() ? "stock" : stock.type);
+    sqlQuery.addBindValue(stock.isActive ? 1 : 0);
+    
+    if (hasSector) {
+        sqlQuery.addBindValue(stock.sector);
+    }
+    
+    sqlQuery.addBindValue(stock.code);
 
-    return executeUpdateQuery(query, params, "updateStock");
+    if (!sqlQuery.exec()) {
+        lastError_ = QString("updateStock: %1").arg(sqlQuery.lastError().text());
+        qWarning() << lastError_;
+        qWarning() << "Query:" << query;
+        qWarning() << "Stock code:" << stock.code << "name:" << stock.name << "market:" << stock.market;
+        return DatabaseResult(false, lastError_, 0);
+    }
+
+    return DatabaseResult(true, "", sqlQuery.numRowsAffected());
 }
 
 DatabaseResult DatabaseManager::removeStock(const QString& stockCode) {
-    if (status_ != DatabaseStatus::Connected) {
-        return DatabaseResult(false, "Database not connected");
+    if (status_ != DatabaseStatus::Connected || stockCode.isEmpty()) {
+        return DatabaseResult(false, "Database not connected or invalid stock code");
     }
 
-    QString query = "DELETE FROM stocks WHERE code = :code";
-    QVariantList params;
-    params << stockCode;
+    // Get stock_id first (without is_active restriction)
+    QSqlQuery idQuery(db_);
+    idQuery.prepare("SELECT id FROM stocks WHERE code = ?");
+    idQuery.addBindValue(stockCode);
+    if (!idQuery.exec() || !idQuery.next()) {
+        return DatabaseResult(false, "Stock not found in database");
+    }
+    int stockId = idQuery.value(0).toInt();
+    if (stockId <= 0) {
+        return DatabaseResult(false, "Invalid stock ID");
+    }
 
-    return executeUpdateQuery(query, params, "removeStock");
+    // Start transaction
+    if (!db_.transaction()) {
+        lastError_ = "Failed to start transaction";
+        return DatabaseResult(false, lastError_, 0);
+    }
+
+    try {
+        // Delete related data first (foreign key constraints)
+        // 1. Delete sync history
+        QSqlQuery sqlQuery1(db_);
+        sqlQuery1.prepare("DELETE FROM sync_history WHERE stock_id = ?");
+        sqlQuery1.addBindValue(stockId);
+        if (!sqlQuery1.exec()) {
+            db_.rollback();
+            lastError_ = QString("Failed to delete sync history: %1").arg(sqlQuery1.lastError().text());
+            return DatabaseResult(false, lastError_, 0);
+        }
+
+        // 2. Delete analysis results
+        QSqlQuery sqlQuery2(db_);
+        sqlQuery2.prepare("DELETE FROM analysis_results WHERE stock_id = ?");
+        sqlQuery2.addBindValue(stockId);
+        if (!sqlQuery2.exec()) {
+            db_.rollback();
+            lastError_ = QString("Failed to delete analysis results: %1").arg(sqlQuery2.lastError().text());
+            return DatabaseResult(false, lastError_, 0);
+        }
+
+        // 3. Delete K-line data
+        QSqlQuery sqlQuery3(db_);
+        sqlQuery3.prepare("DELETE FROM stock_kline_daily WHERE stock_id = ?");
+        sqlQuery3.addBindValue(stockId);
+        if (!sqlQuery3.exec()) {
+            db_.rollback();
+            lastError_ = QString("Failed to delete K-line data: %1").arg(sqlQuery3.lastError().text());
+            return DatabaseResult(false, lastError_, 0);
+        }
+
+        // 4. Delete stock record
+        QSqlQuery sqlQuery4(db_);
+        sqlQuery4.prepare("DELETE FROM stocks WHERE code = ?");
+        sqlQuery4.addBindValue(stockCode);
+        if (!sqlQuery4.exec()) {
+            db_.rollback();
+            lastError_ = QString("Failed to delete stock: %1").arg(sqlQuery4.lastError().text());
+            return DatabaseResult(false, lastError_, 0);
+        }
+
+        // Commit transaction
+        if (!db_.commit()) {
+            db_.rollback();
+            lastError_ = "Failed to commit transaction";
+            return DatabaseResult(false, lastError_, 0);
+        }
+
+        qDebug() << "Stock and all related data deleted successfully:" << stockCode;
+        return DatabaseResult(true, "", sqlQuery4.numRowsAffected());
+    } catch (...) {
+        db_.rollback();
+        lastError_ = "Exception occurred during stock deletion";
+        return DatabaseResult(false, lastError_, 0);
+    }
 }
 
 QVector<StockInfo> DatabaseManager::getAllStocks(bool activeOnly) {
@@ -495,12 +622,9 @@ QVector<StockInfo> DatabaseManager::getAllStocks(bool activeOnly) {
     query += " ORDER BY code";
 
     QSqlQuery sqlQuery(db_);
-    if (!executeQuery(sqlQuery, "getAllStocks")) {
-        return stocks;
-    }
-
     if (!sqlQuery.exec(query)) {
-        lastError_ = sqlQuery.lastError().text();
+        lastError_ = QString("getAllStocks: %1").arg(sqlQuery.lastError().text());
+        qWarning() << lastError_;
         return stocks;
     }
 
@@ -545,6 +669,42 @@ StockInfo DatabaseManager::getStockByCode(const QString& code) {
     }
 
     return stock;
+}
+
+QVector<StockInfo> DatabaseManager::searchStocks(const QString& keyword, int limit) {
+    QVector<StockInfo> results;
+
+    if (status_ != DatabaseStatus::Connected || keyword.isEmpty()) {
+        return results;
+    }
+
+    // 搜索股票代码或名称，支持模糊匹配
+    QString query = "SELECT code, name, market, type, sector, is_active FROM stocks "
+                    "WHERE (code LIKE :keyword OR name LIKE :keyword) AND is_active = 1 "
+                    "ORDER BY code LIMIT :limit";
+
+    QSqlQuery sqlQuery(db_);
+    sqlQuery.prepare(query);
+    sqlQuery.bindValue(":keyword", "%" + keyword + "%");
+    sqlQuery.bindValue(":limit", limit);
+
+    if (!executeQuery(sqlQuery, "searchStocks")) {
+        return results;
+    }
+
+    while (sqlQuery.next()) {
+        StockInfo stock;
+        stock.code = sqlQuery.value(0).toString();
+        stock.name = sqlQuery.value(1).toString();
+        stock.market = sqlQuery.value(2).toString();
+        stock.type = sqlQuery.value(3).toString();
+        stock.sector = sqlQuery.value(4).toString();
+        stock.isActive = sqlQuery.value(5).toBool();
+
+        results.append(stock);
+    }
+
+    return results;
 }
 
 bool DatabaseManager::stockExists(const QString& code) {
@@ -676,7 +836,7 @@ QVector<StockKLine> DatabaseManager::getKLineData(const QString& stockCode,
         double high = sqlQuery.value(2).toDouble();
         double low = sqlQuery.value(3).toDouble();
         double close = sqlQuery.value(4).toDouble();
-        qint64 volume = sqlQuery.value(5).toLongLong();
+        double volume = sqlQuery.value(5).toDouble();
         double amount = sqlQuery.value(6).toDouble();
 
         StockKLine kline(QDateTime(date, QTime(15, 0, 0)), open, high, low, close, volume, amount);
@@ -1115,6 +1275,11 @@ QStringList DatabaseManager::parseSqlStatements(const QString& sqlText) {
     int beginEndDepth = 0; // 跟踪BEGIN...END深度，用于处理触发器和函数
 
     qDebug() << "Starting SQL parsing, text length:" << sqlText.length();
+    
+    // Reserve space to avoid frequent reallocations
+    const int estimatedStatements = sqlText.length() / 200;  // Rough estimate
+    statements.reserve(estimatedStatements);
+    currentStatement.reserve(1000);  // Reserve initial space for statement buffer
 
     for (int i = 0; i < sqlText.length(); ++i) {
         QChar ch = sqlText[i];
@@ -1190,8 +1355,23 @@ QStringList DatabaseManager::parseSqlStatements(const QString& sqlText) {
                 }
             }
             currentStatement.clear();
+            currentStatement.reserve(1000);  // Reset capacity
             braceDepth = 0;  // 重置括号深度
             beginEndDepth = 0; // 重置BEGIN/END深度
+            continue;
+        }
+
+        // Check for potential overflow - if statement is too large, something is wrong
+        if (currentStatement.length() > 1000000) {  // 1MB limit per statement
+            qWarning() << "Warning: SQL statement exceeds 1MB, possible parsing error";
+            qWarning() << "Current statement preview:" << currentStatement.left(200);
+            // Force break at current position to prevent overflow
+            currentStatement.clear();
+            currentStatement.reserve(1000);
+            braceDepth = 0;
+            beginEndDepth = 0;
+            inString = false;
+            inComment = false;
             continue;
         }
 

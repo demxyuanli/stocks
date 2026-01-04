@@ -1,12 +1,18 @@
 #ifdef BUILD_GUI
 #include <QApplication>
+#include <QGuiApplication>
 #include <QStyleFactory>
 #include <QDir>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QSqlDatabase>
 #include <QFileInfo>
+#include <QFile>
 #include <QStandardPaths>
+#include <QPalette>
+#include <QColor>
+#include <exception>
+#include <cstdio>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -15,7 +21,6 @@
 int main(int argc, char *argv[]) {
     // Set plugin path BEFORE creating QApplication
     // Qt needs to find platform plugin during QApplication construction
-    QCoreApplication::addLibraryPath(QDir::currentPath());
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
 
     // Get executable path using platform-specific method
@@ -38,20 +43,16 @@ int main(int argc, char *argv[]) {
     QString platformsDir = appDir.filePath("platforms");
     QString sqldriversDir = appDir.filePath("sqldrivers");
 
-    // Add library paths
-    QCoreApplication::addLibraryPath(appDirPath);
+    // Build library paths list - only include paths that exist
+    QStringList libraryPaths;
+    libraryPaths << QDir::currentPath();
+    libraryPaths << appDirPath;
     if (QDir(platformsDir).exists()) {
-        QCoreApplication::addLibraryPath(platformsDir);
+        libraryPaths << platformsDir;
     }
     if (QDir(sqldriversDir).exists()) {
-        QCoreApplication::addLibraryPath(sqldriversDir);
+        libraryPaths << sqldriversDir;
     }
-
-    // Set library paths - this tells Qt where to find plugins
-    QStringList libraryPaths;
-    libraryPaths << appDirPath;
-    libraryPaths << platformsDir;
-    libraryPaths << sqldriversDir;
     QCoreApplication::setLibraryPaths(libraryPaths);
 
     // Also set QT_PLUGIN_PATH environment variable as fallback
@@ -72,12 +73,6 @@ int main(int argc, char *argv[]) {
     // Create QApplication - this is where Qt looks for platform plugins
     QApplication app(argc, argv);
 
-    // Explicitly add SQL driver plugin path
-    QStringList sqlDriverPaths;
-    sqlDriverPaths << sqldriversDir;
-    sqlDriverPaths << appDirPath;
-    QCoreApplication::addLibraryPath(sqldriversDir);
-    
     // Check if SQLite driver is available
     if (!QSqlDatabase::isDriverAvailable("QSQLITE")) {
         qWarning() << "SQLite driver not available. Checking paths:";

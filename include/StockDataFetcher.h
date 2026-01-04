@@ -61,6 +61,9 @@ public:
     // 刷新股票数据（强制从API获取）
     void refreshStockData(const QString& stockCode);
     
+    // 获取分时数据（当天）
+    void fetchMinuteData(const QString& stockCode);
+    
     // 批量刷新
     void refreshMultipleStocks(const QStringList& stockCodes);
     
@@ -82,6 +85,9 @@ signals:
     // K线数据获取完成
     void klineDataReady(const QString& stockCode, const QVector<StockKLine>& klineData);
     
+    // 分时数据获取完成
+    void minuteDataReady(const QString& stockCode, const QVector<StockKLine>& minuteData);
+    
     // 搜索完成
     void searchCompleted(const QVector<StockInfo>& results);
     
@@ -98,6 +104,7 @@ private slots:
     void onSearchCompleted(const QVector<StockInfo>& results);
     void onRealtimeQuoteReceived(const QString& stockCode, const QJsonObject& quote);
     void onKLineDataReceived(const QString& stockCode, const QVector<StockKLine>& klineData);
+    void onMinuteDataReceived(const QString& stockCode, const QVector<StockKLine>& minuteData);
     void onAPIError(const QString& errorMessage, APIStatus status);
     void processFetchQueue();
 

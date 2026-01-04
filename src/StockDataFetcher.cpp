@@ -36,6 +36,8 @@ void StockDataFetcher::setAPIClient(StockAPIClient* apiClient) {
                 this, &StockDataFetcher::onRealtimeQuoteReceived);
         connect(apiClient_, &StockAPIClient::klineDataReceived,
                 this, &StockDataFetcher::onKLineDataReceived);
+        connect(apiClient_, &StockAPIClient::minuteDataReceived,
+                this, &StockDataFetcher::onMinuteDataReceived);
         connect(apiClient_, &StockAPIClient::errorOccurred,
                 this, &StockDataFetcher::onAPIError);
     }
@@ -124,6 +126,21 @@ void StockDataFetcher::searchStock(const QString& keyword) {
 
 void StockDataFetcher::refreshStockData(const QString& stockCode) {
     fetchStockData(stockCode, FetchStrategy::APIOnly);
+}
+
+void StockDataFetcher::fetchMinuteData(const QString& stockCode) {
+    if (stockCode.isEmpty()) {
+        emit errorOccurred("Stock code cannot be empty");
+        return;
+    }
+    
+    if (!apiClient_) {
+        emit errorOccurred("API client not set");
+        return;
+    }
+    
+    qDebug() << "Fetching minute data for:" << stockCode;
+    apiClient_->getMinuteData(stockCode);
 }
 
 void StockDataFetcher::refreshMultipleStocks(const QStringList& stockCodes) {
@@ -222,10 +239,10 @@ void StockDataFetcher::processTask(const FetchTask& task) {
         if (task.startDate.isValid() || task.endDate.isValid()) {
             apiClient_->getKLineData(task.stockCode, task.startDate, task.endDate);
         } else {
-            // 获取最近的数据
+            // 获取最近一年的数据
             QDate endDate = QDate::currentDate();
-            QDate startDate = endDate.addDays(-100);  // 默认获取100天
-            qDebug() << "Requesting K-line data from" << startDate.toString() << "to" << endDate.toString();
+            QDate startDate = endDate.addYears(-1);  // 获取一年数据
+            qDebug() << "Requesting K-line data from" << startDate.toString() << "to" << endDate.toString() << "(1 year)";
             apiClient_->getKLineData(task.stockCode, startDate, endDate);
         }
     } else {
@@ -312,14 +329,14 @@ void StockDataFetcher::onKLineDataReceived(const QString& stockCode, const QVect
         // 新数据
         data.setKLineData(klineData);
         
-        // 尝试获取股票信息
-        StockInfo info = dbManager_ ? dbManager_->getStockByCode(stockCode) : StockInfo();
+        // 尝试获取股票信息（使用规范化后的代码）
+        StockInfo info = dbManager_ ? dbManager_->getStockByCode(normalizedCode) : StockInfo();
         if (info.code.isEmpty()) {
-            // 从代码推断基本信息
-            info.code = stockCode;
-            if (stockCode.startsWith("6")) {
+            // 从代码推断基本信息（使用规范化后的代码）
+            info.code = normalizedCode;
+            if (normalizedCode.startsWith("6")) {
                 info.market = "SH";
-            } else if (stockCode.startsWith("0") || stockCode.startsWith("3")) {
+            } else if (normalizedCode.startsWith("0") || normalizedCode.startsWith("3")) {
                 info.market = "SZ";
             }
             info.type = "stock";
@@ -357,6 +374,20 @@ void StockDataFetcher::onAPIError(const QString& errorMessage, APIStatus status)
     
     emit errorOccurred(errorMessage);
     isProcessing_ = false;
+}
+
+void StockDataFetcher::onMinuteDataReceived(const QString& stockCode, const QVector<StockKLine>& minuteData) {
+    QString normalizedCode = normalizeStockCode(stockCode);
+    qDebug() << "onMinuteDataReceived called for:" << stockCode << "(" << normalizedCode << ") with" << minuteData.size() << "records";
+    
+    if (minuteData.isEmpty()) {
+        qWarning() << "No minute data received for:" << stockCode;
+        emit errorOccurred(QString("No minute data received for %1").arg(normalizedCode));
+        return;
+    }
+    
+    // 分时数据直接发送，不保存到数据库（因为每天都会变化）
+    emit minuteDataReady(normalizedCode, minuteData);
 }
 
 void StockDataFetcher::mergeKLineData(QVector<StockKLine>& existing, const QVector<StockKLine>& newData) {

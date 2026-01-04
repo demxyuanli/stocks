@@ -23,6 +23,13 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(json)
 
 if(BUILD_GUI)
+    # Set Qt root directory for vcpkg
+    if(DEFINED ENV{VCPKG_ROOT})
+        set(Qt6_DIR "$ENV{VCPKG_ROOT}/installed/x64-windows/Qt6")
+        set(Qt6_ROOT "$ENV{VCPKG_ROOT}/installed/x64-windows")
+        list(APPEND CMAKE_PREFIX_PATH "$ENV{VCPKG_ROOT}/installed/x64-windows")
+    endif()
+
     # Find Qt (prefer Qt6, fallback to Qt5)
     find_package(Qt6 QUIET COMPONENTS Core Widgets Network Sql Charts)
     if(NOT Qt6_FOUND)
@@ -35,6 +42,27 @@ if(BUILD_GUI)
         endif()
     else()
         set(QT_VERSION 6)
+    endif()
+
+    # Try to find Qt WebEngine (optional)
+    if(QT_VERSION EQUAL 6)
+        find_package(Qt6 QUIET COMPONENTS WebEngine WebEngineWidgets)
+        if(Qt6::WebEngineWidgets_FOUND)
+            set(QT_WEBENGINE_AVAILABLE ON)
+            message(STATUS "Qt6 WebEngine found - web browser support enabled")
+        else()
+            set(QT_WEBENGINE_AVAILABLE OFF)
+            message(STATUS "Qt6 WebEngine not found - using QTextBrowser fallback")
+        endif()
+    else()
+        find_package(Qt5 QUIET COMPONENTS WebEngine WebEngineWidgets)
+        if(Qt5::WebEngineWidgets_FOUND)
+            set(QT_WEBENGINE_AVAILABLE ON)
+            message(STATUS "Qt5 WebEngine found - web browser support enabled")
+        else()
+            set(QT_WEBENGINE_AVAILABLE OFF)
+            message(STATUS "Qt5 WebEngine not found - using QTextBrowser fallback")
+        endif()
     endif()
 
     # Qt specific settings (must be after find_package and before add_executable)
@@ -56,6 +84,15 @@ if(BUILD_GUI)
         src/StockDataFetcher.cpp
         src/KLineChartWidget.cpp
         src/SquareRootAnalysis.cpp
+        src/GravityModelAnalysis.cpp
+        src/PriceImpactAnalysis.cpp
+        src/CandlestickPatternAnalysis.cpp
+        src/StockSearchModel.cpp
+        src/AnalysisChartWidget.cpp
+        src/BacktestEngine.cpp
+        src/TechnicalIndicators.cpp
+        src/TradingStrategies.cpp
+        src/MLPredictor.cpp
         include/MainWindow.h
         include/StockData.h
         include/DatabaseManager.h
@@ -63,6 +100,15 @@ if(BUILD_GUI)
         include/StockDataFetcher.h
         include/KLineChartWidget.h
         include/SquareRootAnalysis.h
+        include/GravityModelAnalysis.h
+        include/PriceImpactAnalysis.h
+        include/CandlestickPatternAnalysis.h
+        include/StockSearchModel.h
+        include/AnalysisChartWidget.h
+        include/BacktestEngine.h
+        include/TechnicalIndicators.h
+        include/TradingStrategies.h
+        include/MLPredictor.h
     )
 
     # Add compile definition for GUI build
@@ -76,6 +122,13 @@ if(BUILD_GUI)
             Qt6::Sql
             Qt6::Charts
         )
+        if(QT_WEBENGINE_AVAILABLE)
+            target_link_libraries(${PROJECT_NAME} PRIVATE
+                Qt6::WebEngine
+                Qt6::WebEngineWidgets
+            )
+            target_compile_definitions(${PROJECT_NAME} PRIVATE QT_WEBENGINE_AVAILABLE)
+        endif()
     else()
         target_link_libraries(${PROJECT_NAME} PRIVATE
             Qt5::Core
@@ -84,6 +137,13 @@ if(BUILD_GUI)
             Qt5::Sql
             Qt5::Charts
         )
+        if(QT_WEBENGINE_AVAILABLE)
+            target_link_libraries(${PROJECT_NAME} PRIVATE
+                Qt5::WebEngine
+                Qt5::WebEngineWidgets
+            )
+            target_compile_definitions(${PROJECT_NAME} PRIVATE QT_WEBENGINE_AVAILABLE)
+        endif()
     endif()
 
     # Set Qt properties

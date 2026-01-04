@@ -21,8 +21,8 @@ CREATE TABLE IF NOT EXISTS stocks (
     last_update DATETIME DEFAULT CURRENT_TIMESTAMP, -- 最后更新时间
 
     -- 约束
-    CHECK (length(code) >= 6),
-    CHECK (market IN ('SH', 'SZ')),
+    CHECK (length(code) >= 5),
+    CHECK (market IN ('SH', 'SZ', 'HK')),
     CHECK (type IN ('stock', 'index', 'fund'))
 );
 
@@ -206,4 +206,5 @@ END;
 -- ===========================================
 INSERT OR IGNORE INTO app_config (key, value, description) VALUES
 ('schema_initialized', 'true', '数据库模式初始化完成标记');
+
 
